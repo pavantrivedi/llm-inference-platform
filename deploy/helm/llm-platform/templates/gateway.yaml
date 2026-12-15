@@ -5,7 +5,7 @@ metadata:
   name: {{ $name }}
   labels:
     {{- include "llm.labels" . | nindent 4 }}
-    {{- include "llm.gatewaySelector" . | nindent 4 }}
+    app.kubernetes.io/name: llm-gateway
 spec:
   {{- if not .Values.gateway.autoscaling.enabled }}
   replicas: {{ .Values.gateway.replicas }}

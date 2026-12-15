@@ -22,7 +22,7 @@ metadata:
   name: {{ $name }}
   labels:
     {{- include "llm.labels" . | nindent 4 }}
-    {{- include "llm.ollamaSelector" . | nindent 4 }}
+    app.kubernetes.io/name: ollama
 spec:
   replicas: 1
   # The model volume is ReadWriteOnce, so the old pod must stop before the new one starts.
