@@ -1,0 +1,196 @@
+---
+name: ci
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  IMAGE: ghcr.io/${{ github.repository_owner }}/llm-gateway
+  HELM_VERSION: v3.16.2
+  KUBECONFORM_VERSION: v0.8.0
+  PROMETHEUS_VERSION: "3.5.0"
+
+jobs:
+  test:
+    name: Unit tests, lint and manifest validation
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: gateway
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: gateway/requirements-dev.txt
+
+      - name: Install dependencies
+        run: pip install -r requirements-dev.txt
+
+      - name: ruff
+        run: |
+          ruff check .
+          ruff format --check .
+
+      - name: pytest (coverage gate 90%)
+        run: pytest
+
+      - uses: azure/setup-helm@v4
+        with:
+          version: ${{ env.HELM_VERSION }}
+
+      - name: Helm chart renders and matches the Kubernetes schemas
+        working-directory: .
+        run: |
+          curl -sSfL "https://github.com/yannh/kubeconform/releases/download/${KUBECONFORM_VERSION}/kubeconform-linux-amd64.tar.gz" \
+            | sudo tar xz -C /usr/local/bin kubeconform
+          helm lint --strict deploy/helm/llm-platform
+          helm template llm deploy/helm/llm-platform -n llm \
+            | kubeconform -strict -summary -kubernetes-version 1.30.0
+
+      - name: Alert rules are valid and unit-tested
+        working-directory: monitoring
+        run: |
+          curl -sSfL "https://github.com/prometheus/prometheus/releases/download/v${PROMETHEUS_VERSION}/prometheus-${PROMETHEUS_VERSION}.linux-amd64.tar.gz" \
+            | sudo tar xz --strip-components=1 -C /usr/local/bin "prometheus-${PROMETHEUS_VERSION}.linux-amd64/promtool"
+          promtool check rules gateway.rules.yml
+          promtool test rules gateway.test.yml
+
+  e2e:
+    name: Deploy to Kubernetes with a real model, then load-test against the SLO
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build the gateway image
+        run: docker build -t "${IMAGE}:ci" gateway
+
+      - name: Scan the image (fail on fixable HIGH/CRITICAL)
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: ${{ env.IMAGE }}:ci
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+
+      - uses: azure/setup-helm@v4
+        with:
+          version: ${{ env.HELM_VERSION }}
+
+      - uses: helm/kind-action@v1
+        with:
+          cluster_name: llm
+
+      - name: Load the image into the cluster
+        run: kind load docker-image "${IMAGE}:ci" --name llm
+
+      - name: Create a throwaway API key
+        run: |
+          key=$(openssl rand -hex 24)
+          echo "::add-mask::${key}"
+          echo "API_KEY=${key}" >> "${GITHUB_ENV}"
+          kubectl create namespace llm
+          kubectl -n llm create secret generic llm-gateway-api-keys --from-literal=keys="${key}"
+
+      - name: Install the chart (waits for the model to be pulled and the gateway to be ready)
+        run: |
+          helm upgrade --install llm deploy/helm/llm-platform -n llm \
+            --set gateway.image.tag=ci \
+            --set gateway.image.pullPolicy=Never \
+            --set gateway.autoscaling.enabled=false \
+            --set gateway.replicas=2 \
+            --wait --wait-for-jobs --timeout 25m
+
+      - name: Smoke test
+        run: |
+          kubectl -n llm port-forward svc/llm-gateway 8080:80 > /tmp/pf.log 2>&1 &
+          sleep 3
+          ./scripts/smoke.sh
+
+      - name: Load test (k6, fails the build if the SLO thresholds are missed)
+        run: |
+          docker run --rm --network host --user "$(id -u):$(id -g)" \
+            -v "${PWD}/loadtest:/scripts" -e BASE_URL=http://127.0.0.1:8080 -e API_KEY \
+            grafana/k6:1.8.3 run --summary-export=/scripts/summary.json /scripts/chat.js
+
+      - name: Publish results to the job summary
+        if: always()
+        run: |
+          f=loadtest/summary.json
+          [ -f "$f" ] || exit 0
+          {
+            echo "## Load test: qwen2.5:0.5b on a CPU-only GitHub runner"
+            echo ""
+            echo "| Metric | Value |"
+            echo "| --- | --- |"
+            jq -r '
+              .metrics as $m |
+              [
+                ["Requests", ($m.http_reqs.count|tostring)],
+                ["Throughput (req/s)", ($m.http_reqs.rate*100|round/100|tostring)],
+                ["Error rate", (($m.http_req_failed.value // 0)*100|tostring) + "%"],
+                ["Latency median (s)", ($m.http_req_duration.med/1000*100|round/100|tostring)],
+                ["Latency p95 (s)", ($m.http_req_duration["p(95)"]/1000*100|round/100|tostring)],
+                ["Avg completion tokens", ($m.completion_tokens.avg*10|round/10|tostring)]
+              ][] | "| \(.[0]) | \(.[1]) |"' "$f"
+            echo ""
+            echo "Gateway metrics after the run:"
+            echo '```'
+            curl -s http://127.0.0.1:8080/metrics | grep -E '^llm_gateway_(requests_total|tokens_total|generation_tokens_per_second_(sum|count))' || true
+            echo '```'
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Diagnostics
+        if: failure()
+        run: |
+          kubectl -n llm get all,pvc,events
+          kubectl -n llm describe pods
+          kubectl -n llm logs deploy/llm-ollama --tail=100 || true
+          kubectl -n llm logs deploy/llm-gateway --tail=100 || true
+          kubectl -n llm logs job --all-containers --tail=50 -l app.kubernetes.io/name=model-pull || true
+
+  release:
+    name: Publish the gateway image
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: e2e
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: docker/metadata-action@v5
+        id: meta
+        with:
+          images: ${{ env.IMAGE }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+
+      - uses: docker/build-push-action@v6
+        with:
+          context: gateway
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}

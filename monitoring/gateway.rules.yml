@@ -1,0 +1,43 @@
+groups:
+  - name: llm-gateway
+    rules:
+      - record: llm_gateway:request_error_ratio:rate5m
+        expr: |
+          sum(rate(llm_gateway_requests_total{status=~"5.."}[5m]))
+          /
+          sum(rate(llm_gateway_requests_total{status!~"4.."}[5m]))
+
+      - record: llm_gateway:request_duration_seconds:p95_5m
+        expr: |
+          histogram_quantile(0.95, sum by (le, model) (rate(llm_gateway_request_duration_seconds_bucket[5m])))
+
+      - record: llm_gateway:completion_tokens_per_second:rate5m
+        expr: sum by (model) (rate(llm_gateway_tokens_total{kind="completion"}[5m]))
+
+      # Client errors (401, 429) are excluded: they are the gateway doing its job.
+      - alert: LLMGatewayHighErrorRate
+        expr: llm_gateway:request_error_ratio:rate5m > 0.05
+        for: 5m
+        labels:
+          severity: page
+        annotations:
+          summary: "More than 5% of LLM requests are failing"
+          description: "Upstream timeouts or model-server errors. Check llm_gateway_upstream_errors_total by reason."
+
+      - alert: LLMGatewaySlowResponses
+        expr: llm_gateway:request_duration_seconds:p95_5m > 20
+        for: 10m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "p95 latency for {{ $labels.model }} is above 20s"
+          description: "Usually saturation: raise OLLAMA_NUM_PARALLEL, add model replicas, or move to a GPU node."
+
+      - alert: LLMGatewayRateLimitingSpike
+        expr: sum(rate(llm_gateway_rate_limited_total[10m])) > 1
+        for: 10m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "Clients are being rate limited more than once a second"
+          description: "A client is misbehaving or the per-client limit is too low for real demand."

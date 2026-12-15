@@ -1,0 +1,37 @@
+rule_files:
+  - gateway.rules.yml
+
+evaluation_interval: 1m
+
+tests:
+  - name: upstream failures page, client errors do not
+    interval: 1m
+    input_series:
+      - series: 'llm_gateway_requests_total{model="m",status="200"}'
+        values: "0+90x30"
+      - series: 'llm_gateway_requests_total{model="m",status="504"}'
+        values: "0+10x30"
+      # Lots of 429s must not count as errors.
+      - series: 'llm_gateway_requests_total{model="m",status="429"}'
+        values: "0+500x30"
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: LLMGatewayHighErrorRate
+        exp_alerts:
+          - exp_labels:
+              severity: page
+            exp_annotations:
+              summary: "More than 5% of LLM requests are failing"
+              description: "Upstream timeouts or model-server errors. Check llm_gateway_upstream_errors_total by reason."
+
+  - name: healthy traffic with heavy rate limiting stays quiet
+    interval: 1m
+    input_series:
+      - series: 'llm_gateway_requests_total{model="m",status="200"}'
+        values: "0+100x30"
+      - series: 'llm_gateway_requests_total{model="m",status="429"}'
+        values: "0+500x30"
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: LLMGatewayHighErrorRate
+        exp_alerts: []

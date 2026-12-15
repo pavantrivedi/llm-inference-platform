@@ -1,0 +1,7 @@
+tests/
+.pytest_cache/
+.ruff_cache/
+.coverage
+__pycache__/
+*.pyc
+requirements-dev.txt

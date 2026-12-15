@@ -1,0 +1,69 @@
+model:
+  # Any model from the Ollama library. Keep it small for CPU-only clusters.
+  name: qwen2.5:0.5b
+
+gateway:
+  image:
+    repository: ghcr.io/pavantrivedi/llm-gateway
+    tag: "1.0.0"
+    pullPolicy: IfNotPresent
+  replicas: 2
+  # Name of an existing Secret holding API keys (one per line) under the "keys" item.
+  # Create it out of band, e.g. from your secret manager; it is never stored in this chart.
+  apiKeysSecret: llm-gateway-api-keys
+  rateLimitRpm: 60
+  maxTokensLimit: 512
+  upstreamTimeoutSeconds: 120
+  resources:
+    requests:
+      cpu: 50m
+      memory: 96Mi
+    limits:
+      memory: 256Mi
+  autoscaling:
+    enabled: true
+    minReplicas: 2
+    maxReplicas: 6
+    targetCPUUtilizationPercentage: 70
+  podDisruptionBudget:
+    minAvailable: 1
+
+ollama:
+  image:
+    repository: ollama/ollama
+    tag: "0.40.22"
+    pullPolicy: IfNotPresent
+  # Requests sized for a 0.5B model on CPU. Raise them (and add a GPU) for larger models.
+  resources:
+    requests:
+      cpu: "1"
+      memory: 1536Mi
+    limits:
+      memory: 3Gi
+  # How many requests one model instance decodes at once.
+  numParallel: 2
+  persistence:
+    enabled: true
+    size: 5Gi
+    storageClassName: ""
+
+modelPull:
+  image:
+    repository: curlimages/curl
+    tag: "8.24.0"
+  # Generous: the first pull downloads the model weights.
+  backoffLimit: 6
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 10001
+  runAsGroup: 10001
+  fsGroup: 10001
+  seccompProfile:
+    type: RuntimeDefault
+
+containerSecurityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop: ["ALL"]

@@ -1,0 +1,7 @@
+.pytest_cache/
+.ruff_cache/
+.coverage
+__pycache__/
+*.pyc
+loadtest/summary.json
+.DS_Store

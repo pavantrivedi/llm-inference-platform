@@ -1,0 +1,48 @@
+# Pulls the model into the server. A plain Job, not a Helm hook: install with
+# `--wait --wait-for-jobs` and Helm waits for the gateway (whose readiness needs
+# the model) and this Job together, instead of deadlocking on a post-install hook.
+# The name carries the model, so changing it creates a new Job instead of patching
+# an immutable one.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "llm.fullname" . }}-pull-{{ .Values.model.name | replace ":" "-" | replace "." "-" | replace "/" "-" | trunc 30 | trimSuffix "-" }}
+  labels:
+    {{- include "llm.labels" . | nindent 4 }}
+spec:
+  backoffLimit: {{ .Values.modelPull.backoffLimit }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: model-pull
+        app.kubernetes.io/instance: {{ .Release.Name }}
+    spec:
+      restartPolicy: OnFailure
+      automountServiceAccountToken: false
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: pull
+          image: "{{ .Values.modelPull.image.repository }}:{{ .Values.modelPull.image.tag }}"
+          securityContext:
+            {{- toYaml .Values.containerSecurityContext | nindent 12 }}
+          args:
+            - --fail-with-body
+            - --silent
+            - --show-error
+            - --retry
+            - "60"
+            - --retry-all-errors
+            - --retry-delay
+            - "5"
+            - --max-time
+            - "1800"
+            - {{ include "llm.ollamaUrl" . }}/api/pull
+            - --data
+            - {{ dict "model" .Values.model.name "stream" false | toJson | quote }}
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              memory: 64Mi
