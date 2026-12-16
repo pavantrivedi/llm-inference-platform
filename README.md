@@ -26,7 +26,7 @@ flowchart LR
 ## Why a gateway
 
 Model servers are built to run models, not to be exposed. Putting one directly on the network leaves out
-the controls every other production service gets. The gateway is deliberately small (about 300 lines of
+the controls every other production service gets. The gateway is deliberately small (about 600 lines of
 Python) and owns exactly those controls:
 
 | Concern | How it is handled |
@@ -34,14 +34,16 @@ Python) and owns exactly those controls:
 | Authentication | Bearer API keys mounted from a Kubernetes Secret, compared in constant time. The service refuses to start with no keys. |
 | Abuse and cost | Per-client token-bucket rate limit with `Retry-After`; `max_tokens` ceiling; model allow-list. |
 | Compatibility | OpenAI `/v1/chat/completions` and `/v1/models`, so existing SDKs work by changing the base URL. |
+| Streaming | `stream: true` returns server-sent events in OpenAI's chunk format, with an optional usage chunk (`stream_options.include_usage`). All checks run before the first byte, so rejected requests still get a normal JSON error. A failure mid-stream ends with an error event and is counted; if the client disconnects, the upstream request is closed so the model stops generating for nobody. |
 | Failure handling | Upstream timeout becomes `504`, unreachable or failing upstream becomes `502`, always with an OpenAI-style error body. |
 | Readiness | `/readyz` is green only when the model server answers **and** the model is loaded, so traffic never reaches a gateway that can only fail. |
-| Telemetry | Request rate and status, latency histogram, prompt and completion token counters, decode throughput (tokens/s), in-flight requests, upstream errors by reason. Structured JSON logs with a hashed client id, never the key. |
+| Telemetry | Request rate and status, latency histogram, **time to first token** for streamed requests, prompt and completion token counters, decode throughput (tokens/s), in-flight requests, upstream errors by reason. Structured JSON logs with a hashed client id, never the key. |
 
 ## LLM-aware SLOs
 
 Request latency alone is misleading for LLMs, because a long answer is slow by design. The gateway therefore
-exports token counts and **decode throughput** next to latency, and `monitoring/gateway.rules.yml` defines:
+exports token counts, **decode throughput** and, for streamed requests, **time to first token** (what a
+user actually waits for before text appears) next to latency, and `monitoring/gateway.rules.yml` defines:
 
 - `LLMGatewayHighErrorRate`: more than 5% of requests failing for 5 minutes (page). Client errors such as
   `401` and `429` are excluded, because rejecting bad requests is the gateway working correctly.
@@ -55,11 +57,11 @@ the error-rate page stays quiet.
 
 | Stage | Check |
 | --- | --- |
-| Unit | `ruff`, 25 `pytest` cases with a **90% coverage gate** (auth, rate limiting, translation, error mapping, probes, metrics) |
+| Unit | `ruff`, 44 `pytest` cases with a **90% coverage gate** (auth, rate limiting, translation, streaming and mid-stream failures, error mapping, probes, metrics) |
 | Manifests | `helm lint --strict`, rendered chart validated with `kubeconform` |
 | Alerts | `promtool check rules` and `promtool test rules` |
 | Image | Built, then scanned with Trivy; fixable HIGH or CRITICAL findings fail the build |
-| End to end | kind cluster, chart installed, `qwen2.5:0.5b` pulled, smoke test (auth enforced, real answer, metrics moving) |
+| End to end | kind cluster, chart installed, `qwen2.5:0.5b` pulled, smoke test (auth enforced, real answer, streamed answer ending in `[DONE]`, metrics moving) |
 | Load | k6, 4 virtual users for 60s; **fails if p95 > 20s, error rate > 1%, or checks < 99%**. Results are published in the job summary. |
 | Release | On a `v*` tag, the gateway image is pushed to GHCR |
 
@@ -113,6 +115,16 @@ reply = client.chat.completions.create(
     max_tokens=64,
 )
 print(reply.choices[0].message.content)
+
+# Streaming: tokens arrive as they are generated.
+for chunk in client.chat.completions.create(
+    model="qwen2.5:0.5b",
+    messages=[{"role": "user", "content": "Explain a PodDisruptionBudget."}],
+    max_tokens=64,
+    stream=True,
+):
+    if chunk.choices:
+        print(chunk.choices[0].delta.content or "", end="", flush=True)
 ```
 
 Gateway development without Kubernetes:
@@ -144,7 +156,8 @@ API_KEYS=dev UPSTREAM_URL=http://localhost:11434 uvicorn --factory app.main:buil
 
 - One model-server replica. Scaling out means a `ReadWriteMany` volume or per-replica weights, plus
   session-agnostic load balancing.
-- No streaming responses yet (`stream: true` is the most requested next feature).
+- The k6 load test and its SLO gate cover non-streaming requests. Streaming is covered by the smoke test
+  and unit tests, but time to first token has no load-test threshold yet.
 - CPU numbers in the CI summary come from a shared GitHub runner and a 0.5B model. They prove the pipeline
   and the SLO gate work, not production capacity.
 

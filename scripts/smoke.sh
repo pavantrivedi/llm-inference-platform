@@ -25,8 +25,17 @@ tokens=$(echo "${answer}" | jq -r '.usage.completion_tokens')
 [ -n "${content}" ] && [ "${tokens}" -gt 0 ] || fail "empty completion: ${answer}"
 echo "ok: model answered (${tokens} tokens): ${content}"
 
+stream=$(curl -fsSN -X POST "${BASE_URL}/v1/chat/completions" \
+  -H 'Content-Type: application/json' -H "Authorization: Bearer ${API_KEY}" \
+  -d '{"messages":[{"role":"user","content":"Count from one to three."}],"max_tokens":16,"temperature":0,"stream":true}')
+echo "${stream}" | grep -q '"delta":{"content":' || fail "stream carried no content: ${stream}"
+echo "${stream}" | tail -n 2 | grep -qx 'data: \[DONE\]' || fail "stream did not end with [DONE]: ${stream}"
+echo "ok: streamed answer arrived as server-sent events and ended with [DONE]"
+
 curl -fsS "${BASE_URL}/metrics" | grep -Eq '^llm_gateway_tokens_total\{kind="completion".*\} [1-9]' \
   || fail "completion token counter is not increasing"
-echo "ok: token and latency metrics are exported"
+curl -fsS "${BASE_URL}/metrics" | grep -Eq '^llm_gateway_time_to_first_token_seconds_count\{.*\} [1-9]' \
+  || fail "time-to-first-token was not recorded for the streamed request"
+echo "ok: token, latency and time-to-first-token metrics are exported"
 
 echo "smoke test passed"

@@ -235,3 +235,14 @@ def test_readyz_fails_when_upstream_down():
         raise httpx.ConnectError("refused", request=request)
 
     assert make_client(handler).get("/readyz").status_code == 503
+
+
+def test_invalid_upstream_body_maps_to_502():
+    client = make_client(lambda request: httpx.Response(200, content=b"not json"))
+    resp = chat(client)
+    assert resp.status_code == 502
+    assert "invalid response" in resp.json()["error"]["message"]
+    assert (
+        'llm_gateway_upstream_errors_total{reason="invalid_response"} 1.0'
+        in client.get("/metrics").text
+    )

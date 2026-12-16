@@ -2,7 +2,9 @@
 
 The gateway owns the concerns a raw model server does not: authentication,
 per-client rate limiting, a model allow-list, request limits, error mapping,
-and LLM-specific telemetry (latency, token counts, decode throughput).
+and LLM-specific telemetry (latency, time to first token, token counts,
+decode throughput). Responses can be returned whole or streamed as
+server-sent events in OpenAI's chunk format.
 """
 
 from __future__ import annotations
@@ -15,13 +17,15 @@ import time
 import uuid
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
-from typing import Literal
+from typing import Any, Literal
 
+import anyio
 import httpx
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from pydantic import BaseModel, Field
+from starlette.background import BackgroundTask
 
 from .metrics import GatewayMetrics
 from .ratelimit import TokenBucketLimiter
@@ -35,11 +39,26 @@ class ChatMessage(BaseModel):
     content: str = Field(min_length=1, max_length=32_000)
 
 
+class StreamOptions(BaseModel):
+    include_usage: bool = False
+
+
 class ChatCompletionRequest(BaseModel):
     model: str | None = None
     messages: list[ChatMessage] = Field(min_length=1, max_length=64)
     max_tokens: int | None = Field(default=None, ge=1)
     temperature: float | None = Field(default=None, ge=0.0, le=2.0)
+    stream: bool = False
+    stream_options: StreamOptions | None = None
+
+
+class UpstreamStreamError(Exception):
+    """The model server failed after the response had started streaming."""
+
+
+def _sse(payload: dict[str, Any] | str) -> bytes:
+    data = payload if isinstance(payload, str) else json.dumps(payload, separators=(",", ":"))
+    return f"data: {data}\n\n".encode()
 
 
 def _error(status: int, message: str, err_type: str, headers: dict[str, str] | None = None):
@@ -118,21 +137,49 @@ def create_app(
         data = [{"id": m, "object": "model", "owned_by": "local"} for m in settings.allowed_models]
         return JSONResponse(content={"object": "list", "data": data})
 
-    @app.post("/v1/chat/completions")
-    async def chat_completions(body: ChatCompletionRequest, request: Request) -> Response:
-        model = body.model or settings.default_model
-        model_label = model if model in settings.allowed_models else "other"
+    def record_success(
+        client: str, model: str, elapsed: float, data: dict[str, Any], streamed: bool
+    ) -> tuple[int, int]:
+        prompt_tokens = int(data.get("prompt_eval_count") or 0)
+        completion_tokens = int(data.get("eval_count") or 0)
+        eval_ns = int(data.get("eval_duration") or 0)
 
+        metrics.requests.labels(model, "200").inc()
+        metrics.duration.labels(model).observe(elapsed)
+        metrics.tokens.labels(model, "prompt").inc(prompt_tokens)
+        metrics.tokens.labels(model, "completion").inc(completion_tokens)
+        if completion_tokens and eval_ns:
+            metrics.tokens_per_second.labels(model).observe(completion_tokens / (eval_ns / 1e9))
+
+        logger.info(
+            json.dumps(
+                {
+                    "event": "chat_completion",
+                    "client": client,
+                    "model": model,
+                    "stream": streamed,
+                    "latency_ms": round(elapsed * 1000),
+                    "prompt_tokens": prompt_tokens,
+                    "completion_tokens": completion_tokens,
+                }
+            )
+        )
+        return prompt_tokens, completion_tokens
+
+    def check_request(
+        body: ChatCompletionRequest, request: Request, model: str, model_label: str
+    ) -> tuple[str | None, Response | None]:
+        """Run every check that must pass before any work reaches the model server."""
         client = authenticate(request)
         if client is None:
             metrics.requests.labels(model_label, "401").inc()
-            return _error(401, "Missing or invalid API key", "authentication_error")
+            return None, _error(401, "Missing or invalid API key", "authentication_error")
 
         allowed, retry_after = limiter.allow(client)
         if not allowed:
             metrics.rate_limited.inc()
             metrics.requests.labels(model_label, "429").inc()
-            return _error(
+            return None, _error(
                 429,
                 "Rate limit exceeded",
                 "rate_limit_error",
@@ -141,15 +188,25 @@ def create_app(
 
         if model not in settings.allowed_models:
             metrics.requests.labels(model_label, "400").inc()
-            return _error(400, f"Model {model!r} is not allowed", "invalid_request_error")
+            return None, _error(400, f"Model {model!r} is not allowed", "invalid_request_error")
 
         if body.max_tokens is not None and body.max_tokens > settings.max_tokens_limit:
             metrics.requests.labels(model_label, "400").inc()
-            return _error(
+            return None, _error(
                 400,
                 f"max_tokens must be at most {settings.max_tokens_limit}",
                 "invalid_request_error",
             )
+        return client, None
+
+    @app.post("/v1/chat/completions")
+    async def chat_completions(body: ChatCompletionRequest, request: Request) -> Response:
+        model = body.model or settings.default_model
+        model_label = model if model in settings.allowed_models else "other"
+
+        client, rejection = check_request(body, request, model, model_label)
+        if rejection is not None or client is None:
+            return rejection  # type: ignore[return-value]
 
         options: dict[str, float | int] = {
             "num_predict": body.max_tokens or settings.max_tokens_limit
@@ -159,9 +216,13 @@ def create_app(
         payload = {
             "model": model,
             "messages": [m.model_dump() for m in body.messages],
-            "stream": False,
+            "stream": body.stream,
             "options": options,
         }
+
+        if body.stream:
+            include_usage = bool(body.stream_options and body.stream_options.include_usage)
+            return await stream_completion(client, model, payload, include_usage)
 
         started = time.perf_counter()
         metrics.inflight.inc()
@@ -183,30 +244,14 @@ def create_app(
             metrics.requests.labels(model_label, "502").inc()
             return _error(502, f"Model server returned {resp.status_code}", "upstream_error")
 
-        data = resp.json()
-        elapsed = time.perf_counter() - started
-        prompt_tokens = int(data.get("prompt_eval_count") or 0)
-        completion_tokens = int(data.get("eval_count") or 0)
-        eval_ns = int(data.get("eval_duration") or 0)
-
-        metrics.requests.labels(model, "200").inc()
-        metrics.duration.labels(model).observe(elapsed)
-        metrics.tokens.labels(model, "prompt").inc(prompt_tokens)
-        metrics.tokens.labels(model, "completion").inc(completion_tokens)
-        if completion_tokens and eval_ns:
-            metrics.tokens_per_second.labels(model).observe(completion_tokens / (eval_ns / 1e9))
-
-        logger.info(
-            json.dumps(
-                {
-                    "event": "chat_completion",
-                    "client": client,
-                    "model": model,
-                    "latency_ms": round(elapsed * 1000),
-                    "prompt_tokens": prompt_tokens,
-                    "completion_tokens": completion_tokens,
-                }
-            )
+        try:
+            data = resp.json()
+        except ValueError:
+            metrics.upstream_errors.labels("invalid_response").inc()
+            metrics.requests.labels(model_label, "502").inc()
+            return _error(502, "Model server returned an invalid response", "upstream_error")
+        prompt_tokens, completion_tokens = record_success(
+            client, model, time.perf_counter() - started, data, streamed=False
         )
 
         finish = "length" if data.get("done_reason") == "length" else "stop"
@@ -232,6 +277,131 @@ def create_app(
                     "total_tokens": prompt_tokens + completion_tokens,
                 },
             }
+        )
+
+    async def stream_completion(
+        client: str, model: str, payload: dict[str, Any], include_usage: bool
+    ) -> Response:
+        """Relay Ollama's NDJSON stream as OpenAI-style server-sent events.
+
+        The upstream connection is opened before the response starts, so a model
+        server that is down or slow to answer still gets a proper 502/504 JSON
+        error. Once bytes have been sent the status code is fixed at 200, so a
+        later failure is reported as an error event and the stream ends.
+        """
+        started = time.perf_counter()
+        metrics.inflight.inc()
+        upstream_request = app.state.client.build_request("POST", "/api/chat", json=payload)
+        try:
+            upstream = await app.state.client.send(upstream_request, stream=True)
+        except httpx.TimeoutException:
+            metrics.inflight.dec()
+            metrics.upstream_errors.labels("timeout").inc()
+            metrics.requests.labels(model, "504").inc()
+            return _error(504, "Model server timed out", "upstream_timeout")
+        except httpx.HTTPError:
+            metrics.inflight.dec()
+            metrics.upstream_errors.labels("unreachable").inc()
+            metrics.requests.labels(model, "502").inc()
+            return _error(502, "Model server unreachable", "upstream_error")
+
+        if upstream.status_code >= 400:
+            await upstream.aclose()
+            metrics.inflight.dec()
+            metrics.upstream_errors.labels(f"http_{upstream.status_code}").inc()
+            metrics.requests.labels(model, "502").inc()
+            return _error(502, f"Model server returned {upstream.status_code}", "upstream_error")
+
+        completion_id = f"chatcmpl-{uuid.uuid4().hex}"
+        created = int(time.time())
+
+        def chunk(delta: dict[str, str], finish_reason: str | None = None) -> bytes:
+            return _sse(
+                {
+                    "id": completion_id,
+                    "object": "chat.completion.chunk",
+                    "created": created,
+                    "model": model,
+                    "choices": [{"index": 0, "delta": delta, "finish_reason": finish_reason}],
+                }
+            )
+
+        async def events() -> AsyncIterator[bytes]:
+            final: dict[str, Any] | None = None
+            first_token_seen = False
+            try:
+                yield chunk({"role": "assistant", "content": ""})
+                async for line in upstream.aiter_lines():
+                    if not line.strip():
+                        continue
+                    data = json.loads(line)
+                    if "error" in data:
+                        raise UpstreamStreamError(str(data["error"]))
+                    content = data.get("message", {}).get("content", "")
+                    if content:
+                        if not first_token_seen:
+                            first_token_seen = True
+                            metrics.time_to_first_token.labels(model).observe(
+                                time.perf_counter() - started
+                            )
+                        yield chunk({"content": content})
+                    if data.get("done"):
+                        final = data
+                        break
+                if final is None:
+                    raise UpstreamStreamError("stream ended before the model finished")
+
+                finish = "length" if final.get("done_reason") == "length" else "stop"
+                yield chunk({}, finish_reason=finish)
+                prompt_tokens, completion_tokens = record_success(
+                    client, model, time.perf_counter() - started, final, streamed=True
+                )
+                if include_usage:
+                    yield _sse(
+                        {
+                            "id": completion_id,
+                            "object": "chat.completion.chunk",
+                            "created": created,
+                            "model": model,
+                            "choices": [],
+                            "usage": {
+                                "prompt_tokens": prompt_tokens,
+                                "completion_tokens": completion_tokens,
+                                "total_tokens": prompt_tokens + completion_tokens,
+                            },
+                        }
+                    )
+                yield _sse("[DONE]")
+            except (httpx.HTTPError, ValueError, UpstreamStreamError) as exc:
+                reason = "timeout" if isinstance(exc, httpx.TimeoutException) else "stream_broken"
+                metrics.upstream_errors.labels(reason).inc()
+                metrics.requests.labels(model, "502").inc()
+                logger.warning(
+                    json.dumps({"event": "stream_error", "client": client, "error": str(exc)})
+                )
+                yield _sse(
+                    {
+                        "error": {
+                            "message": "Model server failed while streaming",
+                            "type": "upstream_error",
+                            "code": 502,
+                        }
+                    }
+                )
+            finally:
+                # Runs on success, on error, and when the client disconnects mid-stream.
+                # A disconnect cancels this task, so shield the close or it would be
+                # cancelled too and leave the model server generating for nobody.
+                metrics.inflight.dec()
+                with anyio.CancelScope(shield=True):
+                    await upstream.aclose()
+
+        return StreamingResponse(
+            events(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+            # Belt and braces: close the upstream even if the generator never ran.
+            background=BackgroundTask(upstream.aclose),
         )
 
     return app

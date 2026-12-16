@@ -35,6 +35,13 @@ class GatewayMetrics:
             buckets=(1, 2, 5, 10, 20, 40, 80, 160, 320),
             registry=self.registry,
         )
+        self.time_to_first_token = Histogram(
+            "llm_gateway_time_to_first_token_seconds",
+            "Time from accepting a streamed request to sending its first content token.",
+            ["model"],
+            buckets=(0.05, 0.1, 0.25, 0.5, 1, 2, 4, 8, 16, 30),
+            registry=self.registry,
+        )
         self.rate_limited = Counter(
             "llm_gateway_rate_limited_total",
             "Requests rejected by the per-client rate limiter.",
