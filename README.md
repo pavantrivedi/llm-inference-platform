@@ -63,6 +63,23 @@ the error-rate page stays quiet.
 | Load | k6, 4 virtual users for 60s; **fails if p95 > 20s, error rate > 1%, or checks < 99%**. Results are published in the job summary. |
 | Release | On a `v*` tag, the gateway image is pushed to GHCR |
 
+## Measured in CI
+
+From a green run on a shared, CPU-only GitHub-hosted runner (`qwen2.5:0.5b`, 4 concurrent clients for 60
+seconds, up to 32 tokens per answer). Every push re-measures this and publishes it in the job summary.
+
+| Metric | Result | Gate |
+| --- | --- | --- |
+| Requests served | 111 | |
+| Error rate | 0% | < 1% |
+| Latency, median | 2.22 s | |
+| Latency, p95 | 2.40 s | < 20 s |
+| Throughput | 1.8 requests/s | |
+| Decode speed | about 29 tokens/s per request | |
+
+These numbers show the pipeline and the SLO gate working end to end. They are not a capacity claim: a
+GPU node and a larger model change every one of them.
+
 ## Run it
 
 Needs Docker, `kind`, `kubectl` and `helm`.
