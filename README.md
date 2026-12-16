@@ -82,23 +82,24 @@ GPU node and a larger model change every one of them.
 
 ## Run it
 
-Needs Docker, `kind`, `kubectl` and `helm`.
+Needs `kind`, `kubectl` and `helm`. The chart's default gateway image is the released
+`ghcr.io/pavantrivedi/llm-gateway:1.0.0`, which is public, so nothing needs building.
 
 ```bash
 kind create cluster --name llm
-docker build -t ghcr.io/pavantrivedi/llm-gateway:dev gateway
-kind load docker-image ghcr.io/pavantrivedi/llm-gateway:dev --name llm
 
 kubectl create namespace llm
 kubectl -n llm create secret generic llm-gateway-api-keys --from-literal=keys="$(openssl rand -hex 24)"
 
 helm upgrade --install llm deploy/helm/llm-platform -n llm \
-  --set gateway.image.tag=dev --set gateway.image.pullPolicy=Never \
   --set gateway.autoscaling.enabled=false \
   --wait --wait-for-jobs --timeout 25m
 
 kubectl -n llm port-forward svc/llm-gateway 8080:80
 ```
+
+To try local gateway changes, build the image, `kind load docker-image` it, and add
+`--set gateway.image.tag=<your tag> --set gateway.image.pullPolicy=Never`.
 
 Then use any OpenAI client:
 
