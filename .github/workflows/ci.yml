@@ -106,6 +106,9 @@ jobs:
           kubectl create namespace llm
           kubectl -n llm create secret generic llm-gateway-api-keys --from-literal=keys="${key}"
 
+      # The load test measures model latency through the gateway. It reaches one
+      # replica through port-forward with a single API key, so the per-client limit
+      # is raised here; the limiter itself is covered by the unit tests.
       - name: Install the chart (waits for the model to be pulled and the gateway to be ready)
         run: |
           helm upgrade --install llm deploy/helm/llm-platform -n llm \
@@ -113,6 +116,7 @@ jobs:
             --set gateway.image.pullPolicy=Never \
             --set gateway.autoscaling.enabled=false \
             --set gateway.replicas=2 \
+            --set gateway.rateLimitRpm=600 \
             --wait --wait-for-jobs --timeout 25m
 
       - name: Smoke test
