@@ -1,5 +1,7 @@
 # llm-inference-platform
 
+<img src="docs/assets/header.svg" alt="llm-inference-platform" width="100%">
+
 [![ci](https://github.com/pavantrivedi/llm-inference-platform/actions/workflows/ci.yml/badge.svg)](https://github.com/pavantrivedi/llm-inference-platform/actions/workflows/ci.yml)
 ![license](https://img.shields.io/badge/license-MIT-blue)
 
