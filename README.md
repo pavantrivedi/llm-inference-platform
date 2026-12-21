@@ -1,6 +1,7 @@
 <img src="docs/assets/header.svg" alt="llm-inference-platform" width="100%">
 
 [![ci](https://github.com/pavantrivedi/llm-inference-platform/actions/workflows/ci.yml/badge.svg)](https://github.com/pavantrivedi/llm-inference-platform/actions/workflows/ci.yml)
+[![release](https://img.shields.io/github/v/release/pavantrivedi/llm-inference-platform)](https://github.com/pavantrivedi/llm-inference-platform/releases)
 ![license](https://img.shields.io/badge/license-MIT-blue)
 
 **Self-hosted LLM inference on Kubernetes, run like a production service.** An open model served by
@@ -170,6 +171,12 @@ loadtest/           k6 scenario with SLO thresholds
 monitoring/         recording and alert rules, with promtool unit tests
 scripts/smoke.sh    functional checks used by CI
 ```
+
+## Contributing
+
+Issues and pull requests are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) lists the checks to run
+locally, [SECURITY.md](SECURITY.md) explains how to report a vulnerability privately, and
+[CHANGELOG.md](CHANGELOG.md) records what changed in each release.
 
 ## License
 

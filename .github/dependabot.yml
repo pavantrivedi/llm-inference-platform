@@ -1,0 +1,24 @@
+# Monthly, grouped updates keep dependencies current without a flood of pull requests.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      actions:
+        patterns: ["*"]
+  - package-ecosystem: pip
+    directory: /gateway
+    schedule:
+      interval: monthly
+    groups:
+      pip:
+        patterns: ["*"]
+  - package-ecosystem: docker
+    directory: /gateway
+    schedule:
+      interval: monthly
+    groups:
+      docker:
+        patterns: ["*"]
