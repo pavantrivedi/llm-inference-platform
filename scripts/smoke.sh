@@ -28,8 +28,8 @@ echo "ok: model answered (${tokens} tokens): ${content}"
 stream=$(curl -fsSN -X POST "${BASE_URL}/v1/chat/completions" \
   -H 'Content-Type: application/json' -H "Authorization: Bearer ${API_KEY}" \
   -d '{"messages":[{"role":"user","content":"Count from one to three."}],"max_tokens":16,"temperature":0,"stream":true}')
-echo "${stream}" | grep -q '"delta":{"content":' || fail "stream carried no content: ${stream}"
-echo "${stream}" | tail -n 2 | grep -qx 'data: \[DONE\]' || fail "stream did not end with [DONE]: ${stream}"
+grep -q '"delta":{"content":' <<<"${stream}" || fail "stream carried no content: ${stream}"
+tail -n 2 <<<"${stream}" | grep -x 'data: \[DONE\]' >/dev/null || fail "stream did not end with [DONE]: ${stream}"
 echo "ok: streamed answer arrived as server-sent events and ended with [DONE]"
 
 # Fetch once, then grep the copy: piping curl into `grep -q` under pipefail fails at random,
