@@ -32,9 +32,12 @@ echo "${stream}" | grep -q '"delta":{"content":' || fail "stream carried no cont
 echo "${stream}" | tail -n 2 | grep -qx 'data: \[DONE\]' || fail "stream did not end with [DONE]: ${stream}"
 echo "ok: streamed answer arrived as server-sent events and ended with [DONE]"
 
-curl -fsS "${BASE_URL}/metrics" | grep -Eq '^llm_gateway_tokens_total\{kind="completion".*\} [1-9]' \
+# Fetch once, then grep the copy: piping curl into `grep -q` under pipefail fails at random,
+# because grep exits on the first match and curl dies of SIGPIPE ("Failed writing body").
+metrics=$(curl -fsS "${BASE_URL}/metrics")
+grep -Eq '^llm_gateway_tokens_total\{kind="completion".*\} [1-9]' <<<"${metrics}" \
   || fail "completion token counter is not increasing"
-curl -fsS "${BASE_URL}/metrics" | grep -Eq '^llm_gateway_time_to_first_token_seconds_count\{.*\} [1-9]' \
+grep -Eq '^llm_gateway_time_to_first_token_seconds_count\{.*\} [1-9]' <<<"${metrics}" \
   || fail "time-to-first-token was not recorded for the streamed request"
 echo "ok: token, latency and time-to-first-token metrics are exported"
 
