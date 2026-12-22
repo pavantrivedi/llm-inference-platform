@@ -20,6 +20,8 @@ COPY app ./app
 USER 10001:10001
 EXPOSE 8080
 
-# No shell, no curl: Kubernetes probes hit /healthz and /readyz over HTTP.
+# No curl and no HEALTHCHECK: Kubernetes probes hit /healthz and /readyz over HTTP.
+# The slim base image still ships a shell (sh, bash); the chart runs the container
+# as non-root with a read-only root filesystem and no Linux capabilities.
 ENTRYPOINT ["python", "-m", "uvicorn", "--factory", "app.main:build_app", \
             "--host", "0.0.0.0", "--port", "8080", "--no-access-log", "--proxy-headers"]
