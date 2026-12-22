@@ -71,17 +71,24 @@ the error-rate page stays quiet.
 
 ## Measured in CI
 
-From a green run on a shared, CPU-only GitHub-hosted runner (`qwen2.5:0.5b`, 4 concurrent clients for 60
-seconds, up to 32 tokens per answer). Every push re-measures this and publishes it in the job summary.
+<a href="https://github.com/pavantrivedi/llm-inference-platform/actions/runs/51136315242/job/157920518683">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/llm-k6-slo-dark.png">
+  <img src="docs/assets/llm-k6-slo-light.png" alt="CI log excerpt from k6: all thresholds pass, p95 latency 2.55 s against a 20 s gate, 0 failed requests out of 106." width="100%">
+</picture>
+</a>
+
+From [a green run](https://github.com/pavantrivedi/llm-inference-platform/actions/runs/51136315242) on a shared, CPU-only
+GitHub-hosted runner (`qwen2.5:0.5b`, 4 concurrent clients for 60 seconds, up to 32 tokens per answer). Every push re-measures
+this and publishes it in the job summary.
 
 | Metric | Result | Gate |
 | --- | --- | --- |
-| Requests served | 111 | |
+| Requests served | 106 | |
 | Error rate | 0% | < 1% |
-| Latency, median | 2.22 s | |
-| Latency, p95 | 2.40 s | < 20 s |
-| Throughput | 1.8 requests/s | |
-| Decode speed | about 29 tokens/s per request | |
+| Latency, median | 2.28 s | |
+| Latency, p95 | 2.55 s | < 20 s |
+| Throughput | 1.7 requests/s | |
 
 These numbers show the pipeline and the SLO gate working end to end. They are not a capacity claim: a
 GPU node and a larger model change every one of them.
