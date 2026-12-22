@@ -1,6 +1,6 @@
 [project]
 name = "llm-gateway"
-version = "1.0.0"
+version = "1.1.0"
 description = "OpenAI-compatible gateway in front of an Ollama model server"
 requires-python = ">=3.12"
 

@@ -89,7 +89,7 @@ GPU node and a larger model change every one of them.
 ## Run it
 
 Needs `kind`, `kubectl` and `helm`. The chart's default gateway image is the released
-`ghcr.io/pavantrivedi/llm-gateway:1.0.0`, which is public, so nothing needs building.
+`ghcr.io/pavantrivedi/llm-gateway:1.1.0`, which is public, so nothing needs building.
 
 ```bash
 kind create cluster --name llm

@@ -84,7 +84,7 @@ def create_app(
         yield
         await app.state.client.aclose()
 
-    app = FastAPI(title="llm-gateway", version="1.0.0", lifespan=lifespan, docs_url=None)
+    app = FastAPI(title="llm-gateway", version="1.1.0", lifespan=lifespan, docs_url=None)
     app.state.client = httpx.AsyncClient(
         base_url=settings.upstream_url,
         transport=transport,
