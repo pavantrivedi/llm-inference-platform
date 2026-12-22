@@ -28,9 +28,9 @@ jobs:
       run:
         working-directory: gateway
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
           cache: pip
@@ -47,7 +47,7 @@ jobs:
       - name: pytest (coverage gate 90%)
         run: pytest
 
-      - uses: azure/setup-helm@v5
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with:
           version: ${{ env.HELM_VERSION }}
 
@@ -73,25 +73,47 @@ jobs:
     needs: test
     runs-on: ubuntu-latest
     timeout-minutes: 40
+    outputs:
+      image-id: ${{ steps.build.outputs.image-id }}
+      tags: ${{ steps.meta.outputs.tags }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # Release tags (on v* tags only) and OCI labels. The labels are baked in here
+      # because this exact image is the one the release job publishes.
+      - uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        id: meta
+        with:
+          images: ${{ env.IMAGE }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
 
       - name: Build the gateway image
-        run: docker build -t "${IMAGE}:ci" gateway
+        id: build
+        env:
+          LABELS: ${{ steps.meta.outputs.labels }}
+        run: |
+          args=()
+          while IFS= read -r label; do
+            if [ -n "${label}" ]; then args+=(--label "${label}"); fi
+          done <<< "${LABELS}"
+          docker build "${args[@]}" -t "${IMAGE}:ci" gateway
+          echo "image-id=$(docker image inspect --format '{{.Id}}' "${IMAGE}:ci")" >> "${GITHUB_OUTPUT}"
 
       - name: Scan the image (fail on fixable HIGH/CRITICAL)
-        uses: aquasecurity/trivy-action@v0.36.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           image-ref: ${{ env.IMAGE }}:ci
           severity: HIGH,CRITICAL
           ignore-unfixed: true
           exit-code: "1"
 
-      - uses: azure/setup-helm@v5
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with:
           version: ${{ env.HELM_VERSION }}
 
-      - uses: helm/kind-action@v1
+      - uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
         with:
           cluster_name: llm
 
@@ -131,6 +153,20 @@ jobs:
             -v "${PWD}/loadtest:/scripts" -e BASE_URL=http://127.0.0.1:8080 -e API_KEY \
             grafana/k6:1.8.3 run --summary-export=/scripts/summary.json /scripts/chat.js
 
+      # On a release tag, hand the image that was scanned and tested to the release
+      # job, so it publishes these exact bytes instead of rebuilding.
+      - name: Save the tested image
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: docker save --output gateway-image.tar "${IMAGE}:ci"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: startsWith(github.ref, 'refs/tags/v')
+        with:
+          name: gateway-image
+          path: gateway-image.tar
+          if-no-files-found: error
+          retention-days: 1
+
       - name: Publish results to the job summary
         if: always()
         run: |
@@ -168,7 +204,7 @@ jobs:
           kubectl -n llm logs job --all-containers --tail=50 -l app.kubernetes.io/name=model-pull || true
 
   release:
-    name: Publish the gateway image
+    name: Publish the scanned and tested gateway image
     if: startsWith(github.ref, 'refs/tags/v')
     needs: e2e
     runs-on: ubuntu-latest
@@ -176,25 +212,33 @@ jobs:
       contents: read
       packages: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: gateway-image
 
-      - uses: docker/login-action@v4
+      - name: Load the image and check it is the one that was scanned and tested
+        env:
+          SCANNED_ID: ${{ needs.e2e.outputs.image-id }}
+        run: |
+          docker load --input gateway-image.tar
+          loaded_id=$(docker image inspect --format '{{.Id}}' "${IMAGE}:ci")
+          if [ "${loaded_id}" != "${SCANNED_ID}" ]; then
+            echo "::error::Loaded image ${loaded_id} is not the scanned image ${SCANNED_ID}"
+            exit 1
+          fi
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - uses: docker/metadata-action@v6
-        id: meta
-        with:
-          images: ${{ env.IMAGE }}
-          tags: |
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-
-      - uses: docker/build-push-action@v7
-        with:
-          context: gateway
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
+      - name: Push the image (no rebuild)
+        env:
+          TAGS: ${{ needs.e2e.outputs.tags }}
+        run: |
+          [ -n "${TAGS}" ] || { echo "::error::No release tags computed for ${GITHUB_REF}"; exit 1; }
+          for tag in ${TAGS}; do
+            docker tag "${IMAGE}:ci" "${tag}"
+            docker push "${tag}"
+          done

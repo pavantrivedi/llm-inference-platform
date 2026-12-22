@@ -67,7 +67,7 @@ the error-rate page stays quiet.
 | Image | Built, then scanned with Trivy; fixable HIGH or CRITICAL findings fail the build |
 | End to end | kind cluster, chart installed, `qwen2.5:0.5b` pulled, smoke test (auth enforced, real answer, streamed answer ending in `[DONE]`, metrics moving) |
 | Load | k6, 4 virtual users for 60s; **fails if p95 > 20s, error rate > 1%, or checks < 99%**. Results are published in the job summary. |
-| Release | On a `v*` tag, the gateway image is pushed to GHCR |
+| Release | On a `v*` tag, the image that passed the scan and the end-to-end tests is pushed to GHCR as is, not rebuilt |
 
 ## Measured in CI
 
