@@ -80,7 +80,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # Release tags (on v* tags only) and OCI labels. The labels are baked in here
-      # because this exact image is the one the release job publishes.
+      # because this exact image is the one the release job publishes; the tags go
+      # to the release job as one space-separated line.
       - uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         id: meta
         with:
@@ -88,6 +89,7 @@ jobs:
           tags: |
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
+          sep-tags: " "
 
       - name: Build the gateway image
         id: build
