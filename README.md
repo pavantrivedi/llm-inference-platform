@@ -1,4 +1,7 @@
-<img src="docs/assets/header.svg" alt="llm-inference-platform" width="100%">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/header-dark.svg">
+  <img src="docs/assets/header.svg" alt="llm-inference-platform" width="100%">
+</picture>
 
 [![ci](https://github.com/pavantrivedi/llm-inference-platform/actions/workflows/ci.yml/badge.svg)](https://github.com/pavantrivedi/llm-inference-platform/actions/workflows/ci.yml)
 [![release](https://img.shields.io/github/v/release/pavantrivedi/llm-inference-platform)](https://github.com/pavantrivedi/llm-inference-platform/releases)
