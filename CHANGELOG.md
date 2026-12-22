@@ -9,7 +9,7 @@ All notable changes to this project are recorded here. The format follows
 - Gateway supports OpenAI-compatible streaming and records time to first token.
 - README quick start uses the published v1.0.0 gateway image.
 - CI raises the per-client rate limit for the load test, so the test measures model latency rather than the limiter (the limiter is covered by unit tests).
-- Header image and project files: CONTRIBUTING, SECURITY, CODE_OF_CONDUCT, issue and pull request templates, CODEOWNERS, Dependabot.
+- Header image, this changelog and Dependabot configuration.
 
 ## [1.0.0] - 2026-12-16
 

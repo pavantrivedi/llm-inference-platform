@@ -175,10 +175,8 @@ monitoring/         recording and alert rules, with promtool unit tests
 scripts/smoke.sh    functional checks used by CI
 ```
 
-## Contributing
+## Changelog
 
-Issues and pull requests are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) lists the checks to run
-locally, [SECURITY.md](SECURITY.md) explains how to report a vulnerability privately, and
 [CHANGELOG.md](CHANGELOG.md) records what changed in each release.
 
 ## License
